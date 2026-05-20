@@ -2,6 +2,7 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getClient } from '@/lib/opencode-sdk';
+import { isOpenCodeConfigInvalidError } from '@/lib/opencode-errors';
 import { useOpenCodeCompactionStore } from '@/stores/opencode-compaction-store';
 import { useSandboxConnectionStore } from '@/stores/sandbox-connection-store';
 import { useSyncStore } from '@/stores/opencode-sync-store';
@@ -176,7 +177,8 @@ export function useOpenCodeSessions() {
     staleTime: 5 * 60 * 1000,
     gcTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
-    retry: 3,
+    retry: (failureCount, error) =>
+      !isOpenCodeConfigInvalidError(error) && failureCount < 3,
     retryDelay: (attempt) => Math.min(1000 * Math.pow(2, attempt), 10000),
   });
 }
@@ -205,13 +207,28 @@ export function useCreateOpenCodeSession() {
 
   return useMutation({
     mutationFn: async (options: { directory?: string; title?: string } | void) => {
-      const client = getClient();
       const opts = options || {};
-      const result = await client.session.create({
-        directory: opts.directory,
-        title: opts.title,
-      });
-      return unwrap(result);
+      // Opencode-inside-sandbox can be still booting when this fires (auto-
+      // create on session page mount). The sandbox proxy returns 503 with
+      // "opencode not ready" until the binary binds its port. Retry that
+      // specific transient inline — anything else propagates immediately.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const client = getClient();
+          const result = await client.session.create({
+            directory: opts.directory,
+            title: opts.title,
+          });
+          return unwrap(result);
+        } catch (e) {
+          const msg = (e as { message?: string })?.message ?? '';
+          if (attempt < 6 && /opencode not ready/i.test(msg)) {
+            await new Promise((r) => setTimeout(r, Math.min(500 * 2 ** attempt, 4_000)));
+            continue;
+          }
+          throw e;
+        }
+      }
     },
     onSuccess: (newSession) => {
       // Surgically insert into cache — SSE session.created will also fire

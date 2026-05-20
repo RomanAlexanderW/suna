@@ -11,7 +11,7 @@ import {
 	type Stage as ConnectingStage,
 } from "@/components/dashboard/connecting-screen";
 import { AppProviders } from "@/components/layout/app-providers";
-import { TabBar } from "@/components/tabs/tab-bar";
+import { AppSidebar } from "@/components/sidebar/app-sidebar";
 import { useAdminRole } from "@/hooks/admin";
 import { useSystemStatusQuery } from "@/hooks/edge-flags";
 import { useCreateOpenCodeSession } from "@/hooks/opencode/use-opencode-sessions";
@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { resolveTabFromPathname } from "@/lib/tab-route-resolver";
 import { useSandboxConnectionStore } from "@/stores/sandbox-connection-store";
 import { useOnboardingModeStore } from "@/stores/onboarding-mode-store";
+import { useUserPreferencesStore } from "@/stores/user-preferences-store";
 import { getActiveOpenCodeUrl, useServerStore, switchToInstance, switchToInstanceAsync } from "@/stores/server-store";
 import { useTabStore, isTabRecentlyClosed } from "@/stores/tab-store";
 import { AnnouncementDialog } from "../announcements/announcement-dialog";
@@ -1014,12 +1015,15 @@ export default function DashboardLayoutContent({
 			</Suspense>
 			<AppProviders
 				showSidebar={true}
+				showGlobalNewInstanceModal={true}
+				showGlobalUserSettingsModal={true}
 				defaultSidebarOpen={
 					// Prefer the server-read cookie so SSR and client match
 					// (no flicker on reload). Fall back to `!ob.active` when
 					// there's no persisted choice yet.
 					initialSidebarOpen ?? !ob.active
 				}
+				sidebarContent={<AppSidebar />}
 				sidebarSiblings={
 					<Suspense fallback={null}>
 						<StatusOverlay />
@@ -1058,23 +1062,7 @@ export default function DashboardLayoutContent({
 						<CommandPalette />
 					</Suspense>
 
-					{/* Tab bar — hidden during onboarding, morphs in */}
-					<AnimatePresence initial={false}>
-						{!hideChrome && (
-							<motion.div
-								key="tab-bar"
-								initial={{ height: 0, opacity: 0 }}
-								animate={{ height: "auto", opacity: 1 }}
-								exit={{ height: 0, opacity: 0 }}
-							transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-							className="overflow-hidden"
-						>
-								<TabBar />
-							</motion.div>
-						)}
-					</AnimatePresence>
-
-					<div className="flex-1 min-h-0 flex flex-col md:border md:border-b-0 md:border-border/50 overflow-hidden md:rounded-t-xl relative">
+					<div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
 						<SessionTabsContainer>{children}</SessionTabsContainer>
 
 						{/* Floating skip button during onboarding chat session */}

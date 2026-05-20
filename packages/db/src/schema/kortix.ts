@@ -12,6 +12,7 @@ import {
   index,
   uniqueIndex,
   unique,
+  primaryKey,
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
 
@@ -48,6 +49,44 @@ export const deploymentSourceEnum = kortixSchema.enum('deployment_source', [
   'tar',
 ]);
 
+export const projectStatusEnum = kortixSchema.enum('project_status', [
+  'active',
+  'archived',
+]);
+
+export const projectSessionStatusEnum = kortixSchema.enum('project_session_status', [
+  'queued',
+  'branching',
+  'provisioning',
+  'running',
+  'stopped',
+  'failed',
+  'completed',
+]);
+
+export const projectSnapshotStatusEnum = kortixSchema.enum('project_snapshot_status', [
+  'queued',
+  'building',
+  'ready',
+  'failed',
+]);
+
+export const projectRoleEnum = kortixSchema.enum('project_role', [
+  'manager',
+  'editor',
+  'viewer',
+]);
+
+export const projectTriggerTypeEnum = kortixSchema.enum('project_trigger_type', [
+  'cron',
+  'webhook',
+]);
+
+export const projectTriggerEventStatusEnum = kortixSchema.enum('project_trigger_event_status', [
+  'queued',
+  'fired',
+  'failed',
+]);
 
 export const apiKeyStatusEnum = kortixSchema.enum('api_key_status', [
   'active',
@@ -58,13 +97,6 @@ export const apiKeyStatusEnum = kortixSchema.enum('api_key_status', [
 export const apiKeyTypeEnum = kortixSchema.enum('api_key_type', [
   'user',
   'sandbox',
-]);
-
-export const integrationStatusEnum = kortixSchema.enum('integration_status', [
-  'active',
-  'revoked',
-  'expired',
-  'error',
 ]);
 
 // ─── Accounts & Members ─────────────────────────────────────────────────────
@@ -103,6 +135,390 @@ export const accountMembers = kortixSchema.table(
     index('idx_account_members_user_id').on(table.userId),
     index('idx_account_members_account_id').on(table.accountId),
     uniqueIndex('idx_account_members_user_account').on(table.userId, table.accountId),
+  ],
+);
+
+// Pending invitations for users not yet members (or not yet signed up). On
+// signup or first /v1/accounts call we auto-claim invites matching the user's
+// email and convert them into account_members rows.
+export const accountInvitations = kortixSchema.table(
+  'account_invitations',
+  {
+    inviteId: uuid('invite_id').defaultRandom().primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    email: varchar('email', { length: 255 }).notNull(),
+    invitedBy: uuid('invited_by'),
+    initialRole: accountRoleEnum('initial_role').default('member').notNull(),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true })
+      .default(sql`now() + interval '14 days'`)
+      .notNull(),
+  },
+  (table) => [
+    index('idx_account_invitations_email').on(table.email),
+    index('idx_account_invitations_account').on(table.accountId),
+    index('idx_account_invitations_expires_at').on(table.expiresAt),
+    uniqueIndex('idx_account_invitations_pending').on(table.accountId, table.email),
+  ],
+);
+
+export const accountGithubInstallations = kortixSchema.table(
+  'account_github_installations',
+  {
+    accountId: uuid('account_id')
+      .primaryKey()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    installationId: text('installation_id').notNull(),
+    ownerLogin: varchar('owner_login', { length: 255 }).notNull(),
+    ownerType: varchar('owner_type', { length: 32 }).default('Organization').notNull(),
+    repositorySelection: varchar('repository_selection', { length: 32 }),
+    permissions: jsonb('permissions').default({}).$type<Record<string, unknown>>(),
+    metadata: jsonb('metadata').default({}).$type<Record<string, unknown>>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_account_github_installations_installation').on(table.installationId),
+    index('idx_account_github_installations_owner').on(table.ownerLogin),
+  ],
+);
+
+export const accountGithubInstallationStates = kortixSchema.table(
+  'account_github_installation_states',
+  {
+    stateNonce: text('state_nonce').primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    installationId: text('installation_id'),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_account_github_installation_states_account').on(table.accountId),
+    index('idx_account_github_installation_states_expires_at').on(table.expiresAt),
+  ],
+);
+
+// ─── Projects ───────────────────────────────────────────────────────────────
+// New project-first model. A project is the Git-backed source of truth for a
+// company/repo. Legacy sandboxes remain below as compute/runtime state.
+
+export const projects = kortixSchema.table(
+  'projects',
+  {
+    projectId: uuid('project_id').defaultRandom().primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 255 }).notNull(),
+    repoUrl: text('repo_url').notNull(),
+    defaultBranch: varchar('default_branch', { length: 255 }).default('main').notNull(),
+    manifestPath: text('manifest_path').default('kortix.toml').notNull(),
+    status: projectStatusEnum('status').default('active').notNull(),
+    metadata: jsonb('metadata').default({}).$type<Record<string, unknown>>(),
+    lastOpenedAt: timestamp('last_opened_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_projects_account').on(table.accountId),
+    index('idx_projects_status').on(table.status),
+    index('idx_projects_updated').on(table.updatedAt),
+    uniqueIndex('idx_projects_account_repo').on(table.accountId, table.repoUrl),
+  ],
+);
+
+export const projectMembers = kortixSchema.table(
+  'project_members',
+  {
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    projectRole: projectRoleEnum('project_role').default('viewer').notNull(),
+    grantedBy: uuid('granted_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_project_members_account_user').on(table.accountId, table.userId),
+    index('idx_project_members_project').on(table.projectId),
+    uniqueIndex('idx_project_members_project_user').on(table.projectId, table.userId),
+  ],
+);
+
+export const projectSecrets = kortixSchema.table(
+  'project_secrets',
+  {
+    secretId: uuid('secret_id').defaultRandom().primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 64 }).notNull(),
+    valueEnc: text('value_enc').notNull(),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_project_secrets_project').on(table.projectId),
+    uniqueIndex('idx_project_secrets_project_name').on(table.projectId, table.name),
+  ],
+);
+
+export const projectOauthCredentials = kortixSchema.table(
+  'project_oauth_credentials',
+  {
+    credentialId: uuid('credential_id').defaultRandom().primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    providerId: varchar('provider_id', { length: 64 }).notNull(),
+    refreshEnc: text('refresh_enc').notNull(),
+    accessEnc: text('access_enc').notNull(),
+    expires: bigint('expires', { mode: 'number' }).notNull(),
+    accountId: varchar('oauth_account_id', { length: 255 }),
+    enterpriseUrl: varchar('enterprise_url', { length: 255 }),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_project_oauth_creds_project').on(table.projectId),
+    uniqueIndex('idx_project_oauth_creds_project_provider').on(table.projectId, table.providerId),
+  ],
+);
+
+export const projectTriggers = kortixSchema.table(
+  'project_triggers',
+  {
+    triggerId: uuid('trigger_id').defaultRandom().primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    type: projectTriggerTypeEnum('type').notNull(),
+    config: jsonb('config').default({}).$type<Record<string, unknown>>(),
+    agentName: varchar('agent_name', { length: 128 }).default('default').notNull(),
+    promptTemplate: text('prompt_template').notNull(),
+    enabled: boolean('enabled').default(true).notNull(),
+    createdBy: uuid('created_by'),
+    metadata: jsonb('metadata').default({}).$type<Record<string, unknown>>(),
+    lastFiredAt: timestamp('last_fired_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_project_triggers_account').on(table.accountId),
+    index('idx_project_triggers_project').on(table.projectId),
+    index('idx_project_triggers_type_enabled').on(table.type, table.enabled),
+  ],
+);
+
+export const projectSessions = kortixSchema.table(
+  'project_sessions',
+  {
+    sessionId: text('session_id').primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    branchName: text('branch_name').notNull(),
+    baseRef: text('base_ref').default('main').notNull(),
+    sandboxProvider: sandboxProviderEnum('sandbox_provider').default('daytona').notNull(),
+    sandboxId: text('sandbox_id'),
+    sandboxUrl: text('sandbox_url'),
+    opencodeSessionId: text('opencode_session_id'),
+    agentName: text('agent_name').default('default').notNull(),
+    status: projectSessionStatusEnum('status').default('queued').notNull(),
+    error: text('error'),
+    metadata: jsonb('metadata').default({}).$type<Record<string, unknown>>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_project_sessions_account').on(table.accountId),
+    index('idx_project_sessions_project').on(table.projectId),
+    index('idx_project_sessions_status').on(table.status),
+    uniqueIndex('idx_project_sessions_project_branch').on(table.projectId, table.branchName),
+  ],
+);
+
+/**
+ * Runtime state for triggers defined in the project repo
+ * (.opencode/triggers/<slug>.md). The repo holds the trigger config; this
+ * row holds the cron scheduler's "last fired" state so we don't need to
+ * write a git commit on every fire.
+ */
+export const projectTriggerRuntime = kortixSchema.table(
+  'project_trigger_runtime',
+  {
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    slug: varchar('slug', { length: 128 }).notNull(),
+    lastFiredAt: timestamp('last_fired_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.projectId, table.slug] }),
+  ],
+);
+
+export const projectTriggerEvents = kortixSchema.table(
+  'project_trigger_events',
+  {
+    eventId: uuid('event_id').defaultRandom().primaryKey(),
+    triggerId: uuid('trigger_id')
+      .notNull()
+      .references(() => projectTriggers.triggerId, { onDelete: 'cascade' }),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    status: projectTriggerEventStatusEnum('status').default('queued').notNull(),
+    payload: jsonb('payload').default({}).$type<Record<string, unknown>>(),
+    renderedPrompt: text('rendered_prompt'),
+    sessionId: text('session_id').references(() => projectSessions.sessionId, { onDelete: 'set null' }),
+    error: text('error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_project_trigger_events_trigger').on(table.triggerId),
+    index('idx_project_trigger_events_project_status').on(table.projectId, table.status),
+    index('idx_project_trigger_events_status_created').on(table.status, table.createdAt),
+  ],
+);
+
+export const chatPlatformEnum = kortixSchema.enum('chat_platform', ['slack']);
+
+export const chatChannelBindings = kortixSchema.table(
+  'chat_channel_bindings',
+  {
+    bindingId: uuid('binding_id').defaultRandom().primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    platform: chatPlatformEnum('platform').notNull(),
+    workspaceId: varchar('workspace_id', { length: 128 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_chat_channel_bindings_project_platform').on(table.projectId, table.platform),
+    index('idx_chat_channel_bindings_lookup').on(table.platform, table.workspaceId),
+  ],
+);
+
+export const chatThreads = kortixSchema.table(
+  'chat_threads',
+  {
+    rowId: uuid('row_id').defaultRandom().primaryKey(),
+    platform: chatPlatformEnum('platform').notNull(),
+    workspaceId: varchar('workspace_id', { length: 128 }).notNull(),
+    channelId: varchar('channel_id', { length: 128 }).notNull(),
+    threadId: varchar('thread_id', { length: 256 }).notNull(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    sessionId: text('session_id').references(() => projectSessions.sessionId, {
+      onDelete: 'set null',
+    }),
+    openedBy: varchar('opened_by', { length: 256 }),
+    openedAt: timestamp('opened_at', { withTimezone: true }).defaultNow().notNull(),
+    lastMessageAt: timestamp('last_message_at', { withTimezone: true }).defaultNow().notNull(),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('idx_chat_threads_thread').on(
+      table.platform,
+      table.workspaceId,
+      table.threadId,
+    ),
+    index('idx_chat_threads_project').on(table.projectId),
+    index('idx_chat_threads_session').on(table.sessionId),
+  ],
+);
+
+// Per-session sandbox runtime row. Decoupled from `kortix.sandboxes` (the
+// legacy /instances table) on purpose: project sessions carry no billing
+// state, no sandbox_members roster, and no team membership semantics — their
+// ACL is enforced via `project_members`.
+export const sessionSandboxStatusEnum = kortixSchema.enum('session_sandbox_status', [
+  'provisioning',
+  'active',
+  'stopped',
+  'error',
+  'archived',
+]);
+
+export const sessionSandboxes = kortixSchema.table(
+  'session_sandboxes',
+  {
+    sandboxId: uuid('sandbox_id').primaryKey(),
+    sessionId: text('session_id').notNull().unique(),
+    accountId: uuid('account_id').notNull(),
+    projectId: uuid('project_id').notNull(),
+    provider: sandboxProviderEnum('provider').default('daytona').notNull(),
+    externalId: text('external_id'),
+    baseUrl: text('base_url'),
+    status: sessionSandboxStatusEnum('status').default('provisioning').notNull(),
+    config: jsonb('config').default({}).$type<Record<string, unknown>>(),
+    metadata: jsonb('metadata').default({}).$type<Record<string, unknown>>(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_session_sandboxes_session').on(table.sessionId),
+    index('idx_session_sandboxes_project').on(table.projectId),
+    index('idx_session_sandboxes_account').on(table.accountId),
+    index('idx_session_sandboxes_status').on(table.status),
+    index('idx_session_sandboxes_external_id').on(table.externalId),
+  ],
+);
+
+export const projectRuntimeSnapshots = kortixSchema.table(
+  'project_runtime_snapshots',
+  {
+    snapshotRowId: uuid('snapshot_row_id').defaultRandom().primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    provider: sandboxProviderEnum('provider').default('daytona').notNull(),
+    commitSha: text('commit_sha').notNull(),
+    branch: text('branch').default('').notNull(),
+    snapshotId: text('snapshot_id'),
+    status: projectSnapshotStatusEnum('status').default('queued').notNull(),
+    error: text('error'),
+    metadata: jsonb('metadata').default({}).$type<Record<string, unknown>>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_project_runtime_snapshots_project').on(table.projectId),
+    index('idx_project_runtime_snapshots_status').on(table.status),
+    index('idx_project_runtime_snapshots_branch_ready').on(table.projectId, table.branch, table.status, table.createdAt),
+    uniqueIndex('idx_project_runtime_snapshots_commit_provider').on(table.projectId, table.commitSha, table.provider),
   ],
 );
 
@@ -203,6 +619,34 @@ export const sandboxInvites = kortixSchema.table(
   ],
 );
 
+export const legacySandboxMigrations = kortixSchema.table(
+  'legacy_sandbox_migrations',
+  {
+    migrationId: uuid('migration_id').defaultRandom().primaryKey(),
+    runId: text('run_id').notNull(),
+    sandboxId: uuid('sandbox_id').notNull(),
+    accountId: uuid('account_id').notNull(),
+    projectId: uuid('project_id'),
+    sessionId: text('session_id'),
+    status: varchar('status', { length: 32 }).default('planned').notNull(),
+    mode: varchar('mode', { length: 32 }).default('dry_run').notNull(),
+    plan: jsonb('plan').default({}).$type<Record<string, unknown>>().notNull(),
+    rollback: jsonb('rollback').default({}).$type<Record<string, unknown>>().notNull(),
+    error: text('error'),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    rolledBackAt: timestamp('rolled_back_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_legacy_sandbox_migrations_run').on(table.runId),
+    index('idx_legacy_sandbox_migrations_sandbox').on(table.sandboxId),
+    index('idx_legacy_sandbox_migrations_status').on(table.status),
+    index('idx_legacy_sandbox_migrations_account').on(table.accountId),
+  ],
+);
+
 // ─── Pool Resources ─────────────────────────────────────────────────────────
 
 export const poolResources = kortixSchema.table(
@@ -249,6 +693,15 @@ export const deployments = kortixSchema.table(
     deploymentId: uuid('deployment_id').defaultRandom().primaryKey(),
     accountId: uuid('account_id').notNull(),
     sandboxId: uuid('sandbox_id').references(() => sandboxes.sandboxId, { onDelete: 'set null' }),
+    // Optional link back to a Git-backed project + the [[apps]] slug inside
+    // its kortix.toml. Populated by the /v1/projects/:id/apps path; nullable
+    // because the legacy /v1/deployments path doesn't carry these.
+    projectId: uuid('project_id'),
+    appSlug: varchar('app_slug', { length: 128 }),
+    // Provider that produced this deployment ("freestyle" today; future:
+    // "vercel", "cloudflare", ...). Nullable for back-compat with rows
+    // written before the provider adapter shipped.
+    provider: varchar('provider', { length: 32 }),
     freestyleId: text('freestyle_id'),
     status: deploymentStatusEnum('status').default('pending').notNull(),
 
@@ -278,6 +731,9 @@ export const deployments = kortixSchema.table(
     index('idx_deployments_status').on(table.status),
     index('idx_deployments_live_url').on(table.liveUrl),
     index('idx_deployments_created').on(table.createdAt),
+    // Drives the project-apps list view + the auto-deploy sweep lookup
+    // ("latest deployment for this (project, slug)").
+    index('idx_deployments_project_app').on(table.projectId, table.appSlug, table.createdAt),
   ],
 );
 
@@ -289,9 +745,10 @@ export const kortixApiKeys = kortixSchema.table(
   'api_keys',
   {
     keyId: uuid('key_id').defaultRandom().primaryKey(),
-    sandboxId: uuid('sandbox_id')
-      .notNull()
-      .references(() => sandboxes.sandboxId, { onDelete: 'cascade' }),
+    // No FK constraint: sandbox_id can point at either `sandboxes` (legacy
+    // /instances) or `session_sandboxes` (project-session sandboxes). Both
+    // tables share the UUID space so the lookup keeps working.
+    sandboxId: uuid('sandbox_id').notNull(),
     accountId: uuid('account_id').notNull(),
     publicKey: varchar('public_key', { length: 64 }).notNull(),
     secretKeyHash: varchar('secret_key_hash', { length: 128 }).notNull(),
@@ -311,70 +768,40 @@ export const kortixApiKeys = kortixSchema.table(
   ],
 );
 
-// ─── Integration Credentials (per-account provider credentials) ─────────────
-// Stores Pipedream (or future provider) credentials per account.
-// Resolution order: request headers → account DB → API env defaults.
+// ─── Account Tokens (Personal Access Tokens for the CLI) ────────────────────
+// Account-scoped, minted from the dashboard, used as
+// `Authorization: Bearer <kortix_pat_...>` by the `kortix` CLI.
 
-export const integrationCredentials = kortixSchema.table(
-  'integration_credentials',
+export const accountTokens = kortixSchema.table(
+  'account_tokens',
   {
-    id: uuid('id').defaultRandom().primaryKey(),
-    accountId: uuid('account_id').notNull(),
-    provider: varchar('provider', { length: 50 }).notNull().default('pipedream'),
-    credentials: jsonb('credentials').notNull().default({}).$type<Record<string, string>>(),
-    isActive: boolean('is_active').notNull().default(true),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table) => [
-    uniqueIndex('idx_integration_credentials_account_provider').on(table.accountId, table.provider),
-    index('idx_integration_credentials_account').on(table.accountId),
-  ],
-);
-
-// ─── Integrations (account-level OAuth connections) ─────────────────────────
-
-export const integrations = kortixSchema.table(
-  'integrations',
-  {
-    integrationId: uuid('integration_id').defaultRandom().primaryKey(),
-    accountId: uuid('account_id').notNull(),
-    app: varchar('app', { length: 255 }).notNull(),
-    appName: varchar('app_name', { length: 255 }),
-    providerName: varchar('provider_name', { length: 50 }).notNull(),
-    providerAccountId: varchar('provider_account_id', { length: 255 }).notNull(),
-    label: varchar('label', { length: 255 }),
-    status: integrationStatusEnum('status').default('active').notNull(),
-    scopes: jsonb('scopes').default([]).$type<string[]>(),
-    metadata: jsonb('metadata').default({}).$type<Record<string, unknown>>(),
-    connectedAt: timestamp('connected_at', { withTimezone: true }).defaultNow().notNull(),
+    tokenId: uuid('token_id').defaultRandom().primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    /** When non-null, this token is scoped to a single project — it
+     *  can only call `/v1/projects/<project_id>/*` routes and is
+     *  rejected by account-level handlers. Used for sandbox-injected
+     *  CLI tokens. */
+    projectId: uuid('project_id').references(() => projects.projectId, {
+      onDelete: 'cascade',
+    }),
+    name: varchar('name', { length: 255 }).notNull(),
+    publicKey: varchar('public_key', { length: 64 }).notNull(),
+    secretKeyHash: varchar('secret_key_hash', { length: 128 }).notNull(),
+    status: apiKeyStatusEnum('status').default('active').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
   },
   (table) => [
-    index('idx_integrations_account').on(table.accountId),
-    index('idx_integrations_app').on(table.app),
-    index('idx_integrations_provider_account').on(table.providerAccountId),
-    uniqueIndex('idx_integrations_account_provider_account').on(table.accountId, table.providerAccountId),
-  ],
-);
-
-export const sandboxIntegrations = kortixSchema.table(
-  'sandbox_integrations',
-  {
-    id: uuid('id').defaultRandom().primaryKey(),
-    sandboxId: uuid('sandbox_id')
-      .notNull()
-      .references(() => sandboxes.sandboxId, { onDelete: 'cascade' }),
-    integrationId: uuid('integration_id')
-      .notNull()
-      .references(() => integrations.integrationId, { onDelete: 'cascade' }),
-    grantedAt: timestamp('granted_at', { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table) => [
-    uniqueIndex('idx_sandbox_integration_unique').on(table.sandboxId, table.integrationId),
-    index('idx_sandbox_integrations_sandbox').on(table.sandboxId),
+    uniqueIndex('idx_account_tokens_public_key').on(table.publicKey),
+    index('idx_account_tokens_secret_hash').on(table.secretKeyHash),
+    index('idx_account_tokens_account').on(table.accountId),
+    index('idx_account_tokens_user').on(table.userId),
+    index('idx_account_tokens_project').on(table.projectId),
   ],
 );
 
@@ -491,8 +918,119 @@ export const sandboxesRelations = relations(sandboxes, ({ one, many }) => ({
   }),
   deployments: many(deployments),
   apiKeys: many(kortixApiKeys),
-  sandboxIntegrationLinks: many(sandboxIntegrations),
   members: many(sandboxMembers),
+}));
+
+export const projectsRelations = relations(projects, ({ one, many }) => ({
+  account: one(accounts, {
+    fields: [projects.accountId],
+    references: [accounts.accountId],
+  }),
+  members: many(projectMembers),
+  secrets: many(projectSecrets),
+  oauthCredentials: many(projectOauthCredentials),
+  triggers: many(projectTriggers),
+  triggerEvents: many(projectTriggerEvents),
+  sessions: many(projectSessions),
+  runtimeSnapshots: many(projectRuntimeSnapshots),
+  chatChannelBindings: many(chatChannelBindings),
+  chatThreads: many(chatThreads),
+}));
+
+export const projectMembersRelations = relations(projectMembers, ({ one }) => ({
+  account: one(accounts, {
+    fields: [projectMembers.accountId],
+    references: [accounts.accountId],
+  }),
+  project: one(projects, {
+    fields: [projectMembers.projectId],
+    references: [projects.projectId],
+  }),
+}));
+
+export const projectSecretsRelations = relations(projectSecrets, ({ one }) => ({
+  project: one(projects, {
+    fields: [projectSecrets.projectId],
+    references: [projects.projectId],
+  }),
+}));
+
+export const projectOauthCredentialsRelations = relations(projectOauthCredentials, ({ one }) => ({
+  project: one(projects, {
+    fields: [projectOauthCredentials.projectId],
+    references: [projects.projectId],
+  }),
+}));
+
+export const projectTriggersRelations = relations(projectTriggers, ({ one, many }) => ({
+  account: one(accounts, {
+    fields: [projectTriggers.accountId],
+    references: [accounts.accountId],
+  }),
+  project: one(projects, {
+    fields: [projectTriggers.projectId],
+    references: [projects.projectId],
+  }),
+  events: many(projectTriggerEvents),
+}));
+
+export const projectTriggerEventsRelations = relations(projectTriggerEvents, ({ one }) => ({
+  account: one(accounts, {
+    fields: [projectTriggerEvents.accountId],
+    references: [accounts.accountId],
+  }),
+  project: one(projects, {
+    fields: [projectTriggerEvents.projectId],
+    references: [projects.projectId],
+  }),
+  trigger: one(projectTriggers, {
+    fields: [projectTriggerEvents.triggerId],
+    references: [projectTriggers.triggerId],
+  }),
+  session: one(projectSessions, {
+    fields: [projectTriggerEvents.sessionId],
+    references: [projectSessions.sessionId],
+  }),
+}));
+
+export const projectSessionsRelations = relations(projectSessions, ({ one }) => ({
+  account: one(accounts, {
+    fields: [projectSessions.accountId],
+    references: [accounts.accountId],
+  }),
+  project: one(projects, {
+    fields: [projectSessions.projectId],
+    references: [projects.projectId],
+  }),
+}));
+
+export const projectRuntimeSnapshotsRelations = relations(projectRuntimeSnapshots, ({ one }) => ({
+  account: one(accounts, {
+    fields: [projectRuntimeSnapshots.accountId],
+    references: [accounts.accountId],
+  }),
+  project: one(projects, {
+    fields: [projectRuntimeSnapshots.projectId],
+    references: [projects.projectId],
+  }),
+}));
+
+export const chatChannelBindingsRelations = relations(chatChannelBindings, ({ one }) => ({
+  project: one(projects, {
+    fields: [chatChannelBindings.projectId],
+    references: [projects.projectId],
+  }),
+}));
+
+export const chatThreadsRelations = relations(chatThreads, ({ one }) => ({
+  project: one(projects, {
+    fields: [chatThreads.projectId],
+    references: [projects.projectId],
+  }),
+  session: one(projectSessions, {
+    fields: [chatThreads.sessionId],
+    references: [projectSessions.sessionId],
+  }),
 }));
 
 export const sandboxMembersRelations = relations(sandboxMembers, ({ one }) => ({
@@ -523,25 +1061,17 @@ export const kortixApiKeysRelations = relations(kortixApiKeys, ({ one }) => ({
   }),
 }));
 
-export const integrationsRelations = relations(integrations, ({ many }) => ({
-  sandboxIntegrationLinks: many(sandboxIntegrations),
-}));
-
-export const sandboxIntegrationsRelations = relations(sandboxIntegrations, ({ one }) => ({
-  sandbox: one(sandboxes, {
-    fields: [sandboxIntegrations.sandboxId],
-    references: [sandboxes.sandboxId],
-  }),
-  integration: one(integrations, {
-    fields: [sandboxIntegrations.integrationId],
-    references: [integrations.integrationId],
-  }),
-}));
-
 // ─── Account Relations ──────────────────────────────────────────────────────
 
 export const accountsRelations = relations(accounts, ({ many }) => ({
   members: many(accountMembers),
+  githubInstallations: many(accountGithubInstallations),
+  projectMembers: many(projectMembers),
+  projects: many(projects),
+  projectTriggers: many(projectTriggers),
+  projectTriggerEvents: many(projectTriggerEvents),
+  projectSessions: many(projectSessions),
+  projectRuntimeSnapshots: many(projectRuntimeSnapshots),
   sandboxes: many(sandboxes),
 }));
 
@@ -551,6 +1081,69 @@ export const accountMembersRelations = relations(accountMembers, ({ one }) => ({
     references: [accounts.accountId],
   }),
 }));
+
+export const accountGithubInstallationsRelations = relations(accountGithubInstallations, ({ one }) => ({
+  account: one(accounts, {
+    fields: [accountGithubInstallations.accountId],
+    references: [accounts.accountId],
+  }),
+}));
+
+export const auditEvents = kortixSchema.table(
+  'audit_events',
+  {
+    eventId: uuid('event_id').defaultRandom().primaryKey(),
+    accountId: uuid('account_id')
+      .references(() => accounts.accountId, { onDelete: 'set null' }),
+    actorUserId: uuid('actor_user_id'),
+    action: text('action').notNull(),
+    resourceType: text('resource_type').notNull(),
+    resourceId: text('resource_id'),
+    before: jsonb('before').$type<Record<string, unknown> | null>(),
+    after: jsonb('after').$type<Record<string, unknown> | null>(),
+    ip: text('ip'),
+    userAgent: text('user_agent'),
+    metadata: jsonb('metadata').default({}).$type<Record<string, unknown>>(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_audit_events_account_time').on(table.accountId, table.occurredAt),
+    index('idx_audit_events_actor_time').on(table.actorUserId, table.occurredAt),
+    index('idx_audit_events_resource').on(table.resourceType, table.resourceId),
+  ],
+);
+
+export const usageEvents = kortixSchema.table(
+  'usage_events',
+  {
+    eventId: uuid('event_id').defaultRandom().primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .references(() => projects.projectId, { onDelete: 'set null' }),
+    sessionId: text('session_id'),
+    actorUserId: uuid('actor_user_id'),
+    provider: text('provider').notNull(),
+    model: text('model').notNull(),
+    route: text('route').notNull(),
+    inputTokens: integer('input_tokens').default(0).notNull(),
+    outputTokens: integer('output_tokens').default(0).notNull(),
+    cachedTokens: integer('cached_tokens').default(0).notNull(),
+    cacheWriteTokens: integer('cache_write_tokens').default(0).notNull(),
+    costUsd: numeric('cost_usd', { precision: 12, scale: 6 }).default('0').notNull(),
+    streaming: boolean('streaming').default(false).notNull(),
+    upstreamStatus: integer('upstream_status'),
+    metadata: jsonb('metadata').default({}).$type<Record<string, unknown>>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_usage_events_account_time').on(table.accountId, table.createdAt),
+    index('idx_usage_events_project_time').on(table.projectId, table.createdAt),
+    index('idx_usage_events_session').on(table.sessionId),
+    index('idx_usage_events_model').on(table.provider, table.model),
+  ],
+);
 
 // ─── Billing / Credits ─────────────────────────────────────────────────────
 
@@ -994,3 +1587,70 @@ export const accessRequests = kortixSchema.table(
   ],
 );
 
+// ─── Change Requests ────────────────────────────────────────────────────────
+// PR-equivalent for Kortix-native git workflows. A change_request proposes
+// merging `head_ref` into `base_ref` for a given project. The CR is metadata;
+// the underlying git operations (fetch, diff, merge) run through
+// apps/api/src/projects/git.ts and work against whichever backend the
+// project's repo URL points to (GitHub, GitLab, Freestyle, plain git).
+
+export const changeRequestStatusEnum = kortixSchema.enum('change_request_status', [
+  'open',
+  'merged',
+  'closed',
+]);
+
+export const changeRequests = kortixSchema.table(
+  'change_requests',
+  {
+    crId: uuid('cr_id').defaultRandom().primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.projectId, { onDelete: 'cascade' }),
+    /** Short, monotonically-increasing per-project display number (CR #1, #2, …). */
+    number: integer('number').notNull(),
+    title: text('title').notNull(),
+    description: text('description').default('').notNull(),
+    baseRef: text('base_ref').notNull(),
+    headRef: text('head_ref').notNull(),
+    status: changeRequestStatusEnum('status').default('open').notNull(),
+    /** Auto-refreshed against the live head_ref tip on every read. */
+    headCommitSha: text('head_commit_sha'),
+    baseCommitSha: text('base_commit_sha'),
+    /** Originating session (if the CR was opened from inside a sandbox). */
+    originSessionId: text('origin_session_id').references(() => projectSessions.sessionId, { onDelete: 'set null' }),
+    createdBy: uuid('created_by').notNull(),
+    mergedAt: timestamp('merged_at', { withTimezone: true }),
+    mergedBy: uuid('merged_by'),
+    mergeCommitSha: text('merge_commit_sha'),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    closedBy: uuid('closed_by'),
+    metadata: jsonb('metadata').default({}).$type<Record<string, unknown>>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_change_requests_account').on(table.accountId),
+    index('idx_change_requests_project').on(table.projectId),
+    index('idx_change_requests_project_status').on(table.projectId, table.status),
+    uniqueIndex('idx_change_requests_project_number').on(table.projectId, table.number),
+  ],
+);
+
+export const changeRequestsRelations = relations(changeRequests, ({ one }) => ({
+  project: one(projects, {
+    fields: [changeRequests.projectId],
+    references: [projects.projectId],
+  }),
+  account: one(accounts, {
+    fields: [changeRequests.accountId],
+    references: [accounts.accountId],
+  }),
+  originSession: one(projectSessions, {
+    fields: [changeRequests.originSessionId],
+    references: [projectSessions.sessionId],
+  }),
+}));

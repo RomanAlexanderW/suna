@@ -1,28 +1,15 @@
 import { Context, Next } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { validateSecretKey } from '../repositories/api-keys';
-import { isKortixToken } from '../shared/crypto';
+import { validateAccountToken } from '../repositories/account-tokens';
+import { isKortixToken, isAccountToken } from '../shared/crypto';
 import { canAccessPreviewSandbox } from '../shared/preview-ownership';
 import { getSupabase } from '../shared/supabase';
 import { verifySupabaseJwt } from '../shared/jwt-verify';
-import { config } from '../config';
 import { setSentryUser } from '../lib/sentry';
 import { setContextField } from '../lib/request-context';
 
-// ─── Cookie name for preview session auth ────────────────────────────────────
 const PREVIEW_SESSION_COOKIE = '__preview_session';
-
-function isLocalPreviewBypassRequest(c: Context, previewSandboxId: string | null): boolean {
-  if (!previewSandboxId) return false;
-  if (previewSandboxId !== config.SANDBOX_CONTAINER_NAME) return false;
-
-  try {
-    const { hostname } = new URL(c.req.url);
-    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname.endsWith('.localhost');
-  } catch {
-    return false;
-  }
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Auth Middleware (3 middlewares — one per auth strategy)
@@ -76,6 +63,8 @@ export async function apiKeyAuth(c: Context, next: Next) {
 
   c.set('accountId', result.accountId);
   c.set('keyId', result.keyId);
+  c.set('authType', 'apiKey');
+  c.set('apiKeyType', result.type);
   if (result.sandboxId) {
     c.set('sandboxId', result.sandboxId);
   }
@@ -85,6 +74,11 @@ export async function apiKeyAuth(c: Context, next: Next) {
 /**
  * Supabase JWT auth (for billing, platform, admin routes).
  * Header-only — sets userId and userEmail in context on success.
+ *
+ * Also accepts CLI Personal Access Tokens (kortix_pat_...) — these carry
+ * a real user_id from the account_tokens table, so the rest of the
+ * pipeline (resolveAccountId, project access checks, etc.) works
+ * unchanged.
  */
 export async function supabaseAuth(c: Context, next: Next) {
   const authHeader = c.req.header('Authorization');
@@ -98,11 +92,34 @@ export async function supabaseAuth(c: Context, next: Next) {
     throw new HTTPException(401, { message: 'Missing token' });
   }
 
+  // CLI Personal Access Token — same identity as the user who minted it.
+  if (isAccountToken(token)) {
+    const result = await validateAccountToken(token);
+    if (!result.isValid || !result.userId) {
+      throw new HTTPException(401, { message: result.error || 'Invalid PAT' });
+    }
+    // Project-scoped tokens: enforce the URL's :projectId matches.
+    if (result.projectId) {
+      enforceTokenProjectScope(c, result.projectId);
+    }
+    c.set('userId', result.userId);
+    c.set('userEmail', '');
+    c.set('authType', 'pat');
+    if (result.accountId) c.set('accountId', result.accountId);
+    if (result.projectId) c.set('tokenProjectId', result.projectId);
+    setSentryUser({ id: result.userId, accountId: result.accountId });
+    setContextField('userId', result.userId);
+    if (result.accountId) setContextField('accountId', result.accountId);
+    await next();
+    return;
+  }
+
   // Fast path: verify JWT locally (no network roundtrip)
   const local = await verifySupabaseJwt(token);
   if (local.ok) {
     c.set('userId', local.userId);
     c.set('userEmail', local.email);
+    c.set('authType', 'supabase');
     setSentryUser({ id: local.userId, email: local.email });
     setContextField('userId', local.userId);
     setContextField('userEmail', local.email);
@@ -129,6 +146,7 @@ export async function supabaseAuth(c: Context, next: Next) {
 
     c.set('userId', user.id);
     c.set('userEmail', user.email || '');
+    c.set('authType', 'supabase');
     setSentryUser({ id: user.id, email: user.email || undefined });
     setContextField('userId', user.id);
     setContextField('userEmail', user.email || '');
@@ -163,11 +181,6 @@ export async function combinedAuth(c: Context, next: Next) {
   }
 
   const previewSandboxId = extractPreviewSandboxId(c.req.path);
-
-  if (isLocalPreviewBypassRequest(c, previewSandboxId)) {
-    await next();
-    return;
-  }
 
   // Extract token: header → X-Kortix-Token (preview only) → cookie → query param
   const authHeader = c.req.header('Authorization');
@@ -213,6 +226,28 @@ export async function combinedAuth(c: Context, next: Next) {
   // Determine if this is a preview proxy route (for cookie management)
   const isPreviewRoute = c.req.path.startsWith('/v1/p/') || c.req.path === '/v1/p';
 
+  // 0. CLI Personal Access Token — carries a real user_id.
+  if (isAccountToken(token)) {
+    const patResult = await validateAccountToken(token);
+    if (!patResult.isValid || !patResult.userId) {
+      throw new HTTPException(401, { message: patResult.error || 'Invalid PAT' });
+    }
+    if (patResult.projectId) {
+      enforceTokenProjectScope(c, patResult.projectId);
+    }
+    c.set('userId', patResult.userId);
+    c.set('userEmail', '');
+    c.set('authType', 'pat');
+    if (patResult.accountId) c.set('accountId', patResult.accountId);
+    if (patResult.projectId) c.set('tokenProjectId', patResult.projectId);
+    setSentryUser({ id: patResult.userId, accountId: patResult.accountId });
+    setContextField('userId', patResult.userId);
+    if (patResult.accountId) setContextField('accountId', patResult.accountId);
+    if (isPreviewRoute) setPreviewSessionCookie(c, token);
+    await next();
+    return;
+  }
+
   // 1. Try Kortix token (kortix_ or kortix_sb_) — used by agents inside the sandbox
   if (isKortixToken(token)) {
     const result = await validateSecretKey(token);
@@ -228,7 +263,11 @@ export async function combinedAuth(c: Context, next: Next) {
     // Map accountId → userId so route handlers work unchanged
     c.set('userId', result.accountId);
     c.set('userEmail', '');
+    c.set('authType', 'apiKey');
+    c.set('apiKeyType', result.type);
     if (result.accountId) c.set('accountId', result.accountId);
+    if (result.keyId) c.set('keyId', result.keyId);
+    if (result.sandboxId) c.set('sandboxId', result.sandboxId);
     setSentryUser({ id: result.accountId || 'unknown', accountId: result.accountId });
     setContextField('accountId', result.accountId || 'unknown');
     if (isPreviewRoute) setPreviewSessionCookie(c, token);
@@ -247,6 +286,7 @@ export async function combinedAuth(c: Context, next: Next) {
     }
     c.set('userId', local.userId);
     c.set('userEmail', local.email);
+    c.set('authType', 'supabase');
     setSentryUser({ id: local.userId, email: local.email });
     setContextField('userId', local.userId);
     setContextField('userEmail', local.email);
@@ -278,6 +318,7 @@ export async function combinedAuth(c: Context, next: Next) {
 
     c.set('userId', user.id);
     c.set('userEmail', user.email || '');
+    c.set('authType', 'supabase');
     setSentryUser({ id: user.id, email: user.email || undefined });
     setContextField('userId', user.id);
     setContextField('userEmail', user.email || '');
@@ -302,7 +343,7 @@ function setPreviewSessionCookie(c: Context, token: string) {
   const encoded = encodeURIComponent(token);
   c.header(
     'Set-Cookie',
-    `${PREVIEW_SESSION_COOKIE}=${encoded}; Path=/v1/p/; HttpOnly; SameSite=Lax; Max-Age=3600`,
+    `${PREVIEW_SESSION_COOKIE}=${encoded}; Path=/v1/p/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600`,
     { append: true },
   );
 }
@@ -312,4 +353,57 @@ function extractPreviewSandboxId(path: string): string | null {
   if (!match) return null;
   const segment = match[1];
   return segment === 'auth' || segment === 'share' ? null : segment;
+}
+
+/**
+ * A project-scoped CLI PAT can only act on its bound project. Reject
+ * the request if:
+ *   - the URL targets a `:projectId` parameter that doesn't match, OR
+ *   - the URL is an account-level route (`/v1/accounts/*` other than
+ *     `/v1/accounts/me`, which we allow as a self-identity probe), OR
+ *   - the URL is a webhook / preview / system route the token has no
+ *     business hitting.
+ *
+ * Throws HTTPException(403) so the calling middleware aborts the chain.
+ */
+function enforceTokenProjectScope(c: Context, tokenProjectId: string): void {
+  const path = c.req.path;
+
+  // Whitelist a couple of self-identity probes the CLI hits even for
+  // project-scoped tokens. `/v1/accounts/me` lets the agent confirm
+  // "what project am I bound to?".
+  if (path === '/v1/accounts/me') return;
+
+  // Reject other account-level routes outright.
+  if (path.startsWith('/v1/accounts/') || path === '/v1/accounts') {
+    throw new HTTPException(403, {
+      message: 'Project-scoped token cannot call account-level routes',
+    });
+  }
+
+  // `/v1/projects/:projectId/...` — require the URL id to match.
+  const m = path.match(/^\/v1\/projects\/([^/]+)/);
+  if (m) {
+    const urlProjectId = m[1];
+    if (urlProjectId !== tokenProjectId) {
+      throw new HTTPException(403, {
+        message: 'Project-scoped token cannot access a different project',
+      });
+    }
+    return;
+  }
+
+  // Bare `/v1/projects` (list) is also account-scoped: a project-bound
+  // token shouldn't enumerate other projects.
+  if (path === '/v1/projects') {
+    throw new HTTPException(403, {
+      message: 'Project-scoped token cannot list projects',
+    });
+  }
+
+  // All other surfaces (router, billing, channels, etc.) are
+  // account-level — refuse.
+  throw new HTTPException(403, {
+    message: 'Project-scoped token cannot call this surface',
+  });
 }

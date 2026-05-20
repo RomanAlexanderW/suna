@@ -94,7 +94,6 @@ function resolveRouteTab(pathname: string): Omit<Tab, 'openedAt'> | null {
   // Static page routes
   const ROUTE_MAP: Record<string, { title: string; type: TabType }> = {
     '/agents': { title: 'Agents', type: 'page' },
-    '/skills': { title: 'Skills Browser', type: 'page' },
     '/tools': { title: 'Tools', type: 'page' },
     '/commands': { title: 'Commands', type: 'page' },
     '/files': { title: 'Files', type: 'page' },
@@ -464,12 +463,12 @@ function TabItem({
       onClick={handleClick}
       onContextMenu={handleContextMenu}
       className={cn(
-        'group relative flex items-center text-[13px] select-none cursor-pointer',
+        'group relative flex items-center text-[12.5px] select-none cursor-pointer',
         'transition-colors duration-150',
         'h-full',
         isDashboard
           ? 'w-9 justify-center px-0'
-          : 'gap-1.5 px-2 md:gap-2 md:px-3 max-w-[200px] min-w-[48px] md:min-w-[80px]',
+          : 'gap-1.5 px-2.5 md:gap-2 md:px-3 max-w-[200px] min-w-[48px] md:min-w-[80px]',
         isActive
           ? 'text-foreground'
           : 'text-muted-foreground hover:text-foreground',

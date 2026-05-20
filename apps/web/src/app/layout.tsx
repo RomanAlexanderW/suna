@@ -26,9 +26,6 @@ const AnnouncementDialog = lazy(() => import('@/components/announcements/announc
 const RouteChangeTracker = lazy(() => import('@/components/analytics/route-change-tracker').then(mod => ({ default: mod.RouteChangeTracker })));
 const AuthEventTracker = lazy(() => import('@/components/analytics/auth-event-tracker').then(mod => ({ default: mod.AuthEventTracker })));
 const LocalhostLinkInterceptor = lazy(() => import('@/components/localhost-link-interceptor').then(mod => ({ default: mod.LocalhostLinkInterceptor })));
-// Not lazy — wraps {children} so it must be available for SSR to avoid hydration mismatch
-import { IntegrationConnectProvider } from '@/components/integrations/integration-connect-provider';
-
 
 export const viewport: Viewport = {
   themeColor: [
@@ -181,10 +178,10 @@ export default async function RootLayout({
                   context = { master_group: 'General', content_group: 'Other', page_type: 'home', language: lang };
                 } else if (pathname.indexOf('/auth') === 0) {
                   context = { master_group: 'General', content_group: 'User', page_type: 'auth', language: lang };
-                } else if (pathname === '/dashboard') {
-                  context = { master_group: 'Platform', content_group: 'Dashboard', page_type: 'home', language: lang };
+                } else if (pathname === '/projects') {
+                  context = { master_group: 'Platform', content_group: 'Projects', page_type: 'home', language: lang };
                 } else if (pathname.indexOf('/workspace') === 0 || pathname.indexOf('/projects') === 0 || pathname.indexOf('/thread') === 0) {
-                  context = { master_group: 'Platform', content_group: 'Dashboard', page_type: 'thread', language: lang };
+                  context = { master_group: 'Platform', content_group: 'Projects', page_type: 'thread', language: lang };
                 } else if (pathname.indexOf('/settings') === 0) {
                   context = { master_group: 'Platform', content_group: 'User', page_type: 'settings', language: lang };
                 }
@@ -278,9 +275,7 @@ export default async function RootLayout({
           <AuthProvider>
             <I18nProvider>
               <ReactQueryProvider>
-                <IntegrationConnectProvider>
-                  {children}
-                </IntegrationConnectProvider>
+                {children}
                 <Toaster />
               </ReactQueryProvider>
             </I18nProvider>

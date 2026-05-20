@@ -25,7 +25,7 @@ import { cn } from '@/lib/utils';
 import { useFileHistory, useFileCommitDiff } from '../hooks/use-file-history';
 import type { GitCommit } from '../types';
 import { createTwoFilesPatch } from 'diff';
-import { useDiffHighlight, renderHighlightedLine } from '@/hooks/use-diff-highlight';
+import { DiffView } from '@/components/diff/diff-view';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -60,73 +60,6 @@ function formatFullDate(timestamp: number): string {
   });
 }
 
-// ---------------------------------------------------------------------------
-// Compact Diff View
-// ---------------------------------------------------------------------------
-
-function CompactDiffLines({ patch, filename }: { patch: string; filename: string }) {
-  const diffLines = useMemo(() => {
-    const lines = patch.split('\n');
-    const startIdx = lines.findIndex((l) => l.startsWith('@@'));
-    return startIdx >= 0 ? lines.slice(startIdx) : lines;
-  }, [patch]);
-
-  const codeLines = useMemo(
-    () =>
-      diffLines.map((line) => {
-        if (line.startsWith('@@') || line.startsWith('+++') || line.startsWith('---') || line === '') return '';
-        return line.length > 0 ? line.substring(1) : '';
-      }),
-    [diffLines],
-  );
-
-  const highlighted = useDiffHighlight(codeLines, filename);
-
-  return (
-    <pre className="p-2 font-mono text-[10px] leading-[1.5] overflow-x-auto select-text">
-      {diffLines.map((line, i) => {
-        const isAdd = line.startsWith('+') && !line.startsWith('+++');
-        const isDel = line.startsWith('-') && !line.startsWith('---');
-        const isHunk = line.startsWith('@@');
-        const isHeader = line.startsWith('+++') || line.startsWith('---');
-
-        let cls = 'text-muted-foreground/60';
-        if (isAdd) cls = 'bg-emerald-500/5';
-        else if (isDel) cls = 'bg-red-500/5';
-        else if (isHunk) cls = 'text-blue-500/60';
-
-        if (isHunk || isHeader || line === '') {
-          return (
-            <div key={i} className={cls}>
-              {line || ' '}
-            </div>
-          );
-        }
-
-        const prefix = line[0] || ' ';
-        const highlightedTokens = highlighted?.[i];
-
-        if (highlightedTokens) {
-          const html = renderHighlightedLine(highlightedTokens, codeLines[i]);
-          return (
-            <div key={i} className={cls}>
-              <span className={cn(isAdd && 'text-emerald-600 dark:text-emerald-400', isDel && 'text-red-600 dark:text-red-400')}>
-                {prefix}
-              </span>
-              <span dangerouslySetInnerHTML={{ __html: html }} />
-            </div>
-          );
-        }
-
-        return (
-          <div key={i} className={cn(cls, isAdd && 'text-emerald-600 dark:text-emerald-400', isDel && 'text-red-600 dark:text-red-400')}>
-            {line || ' '}
-          </div>
-        );
-      })}
-    </pre>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Compact Commit Diff
@@ -163,7 +96,7 @@ function CompactCommitDiff({ filePath, commitHash }: { filePath: string; commitH
       </div>
       {patchContent ? (
         <div className="max-h-[200px] overflow-auto">
-          <CompactDiffLines patch={patchContent} filename={filePath} />
+          <DiffView patch={patchContent} layout="unified" hideFileHeader />
         </div>
       ) : (
         <div className="p-2 text-[10px] text-muted-foreground text-center">No diff</div>
@@ -187,11 +120,20 @@ function CompactCommitRow({ commit, filePath }: { commit: GitCommit; filePath: s
     setTimeout(() => setCopied(false), 2000);
   }, [commit.hash]);
 
+  const toggle = () => setExpanded((v) => !v);
   return (
     <div className={cn('rounded-lg border overflow-hidden transition-colors', expanded ? 'border-primary/30 bg-primary/5' : 'border-border/40 hover:border-border/60')}>
-      <button
-        onClick={() => setExpanded(!expanded)}
-        className="flex items-start gap-2 w-full px-2.5 py-2 text-left cursor-pointer hover:bg-muted/20"
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={toggle}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggle();
+          }
+        }}
+        className="flex items-start gap-2 w-full px-2.5 py-2 text-left cursor-pointer hover:bg-muted/20 outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         <div className="flex items-center gap-1 mt-0.5 shrink-0">
           {expanded ? <ChevronDown className="size-3 text-muted-foreground/50" /> : <ChevronRight className="size-3 text-muted-foreground/50" />}
@@ -220,7 +162,7 @@ function CompactCommitRow({ commit, filePath }: { commit: GitCommit; filePath: s
           {copied ? <Check className="size-2.5 text-emerald-500" /> : <Copy className="size-2.5" />}
           {commit.shortHash}
         </Button>
-      </button>
+      </div>
       {expanded && <CompactCommitDiff filePath={filePath} commitHash={commit.hash} />}
     </div>
   );

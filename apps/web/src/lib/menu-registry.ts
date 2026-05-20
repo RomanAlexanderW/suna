@@ -23,8 +23,6 @@ import {
   LayoutDashboard,
   Blocks,
   FolderOpen,
-  Plug,
-  MessageSquare,
   Calendar,
   ScrollText,
   Brain,
@@ -33,7 +31,6 @@ import {
   Compass,
   Activity,
   Rocket,
-  Sparkles,
   Coins,
   LayoutTemplate,
 
@@ -114,6 +111,7 @@ export type SettingsTabId =
   | 'billing'
   | 'transactions'
   | 'referrals'
+  | 'tokens'
   | 'shortcuts'
   | 'instance-members'
   | 'instance-projects';
@@ -313,7 +311,7 @@ export const menuRegistry: MenuItemDef[] = [
     showIn: ['commandPalette', 'rightSidebar'],
     kind: 'navigate',
     href: '/workspace',
-    activePathPrefixes: ['/workspace', '/agents', '/skills', '/commands', '/tools'],
+    activePathPrefixes: ['/workspace', '/agents', '/commands', '/tools'],
     keywords: 'workspace agents skills commands tools build create',
   },
   {
@@ -376,16 +374,6 @@ export const menuRegistry: MenuItemDef[] = [
     tabType: 'dashboard',
   },
   {
-    id: 'marketplace',
-    label: 'Marketplace',
-    icon: Sparkles,
-    group: 'navigation',
-    showIn: [],
-    subGroup: 'tools',
-    kind: 'navigate',
-    href: '/marketplace',
-  },
-  {
     id: 'scheduled-tasks',
     label: 'Triggers',
     icon: Calendar,
@@ -396,16 +384,6 @@ export const menuRegistry: MenuItemDef[] = [
     href: '/scheduled-tasks',
   },
   {
-    id: 'channels',
-    label: 'Channels',
-    icon: MessageSquare,
-    group: 'navigation',
-    subGroup: 'services',
-    showIn: ['commandPalette', 'rightSidebar'],
-    kind: 'navigate',
-    href: '/channels',
-  },
-  {
     id: 'tunnel',
     label: 'Tunnel',
     icon: Cable,
@@ -414,16 +392,6 @@ export const menuRegistry: MenuItemDef[] = [
     showIn: ['rightSidebar'],
     kind: 'navigate',
     href: '/tunnel',
-  },
-  {
-    id: 'connectors',
-    label: 'Connectors',
-    icon: Plug,
-    group: 'navigation',
-    subGroup: 'services',
-    showIn: ['commandPalette', 'rightSidebar'],
-    kind: 'navigate',
-    href: '/connectors',
   },
   ...(DEPLOYMENTS_ENABLED
     ? [{
@@ -706,6 +674,16 @@ export const menuRegistry: MenuItemDef[] = [
     keywords: 'referrals invite share friends earn',
     requiresBilling: true,
   },
+  {
+    id: 'account-tokens',
+    label: 'CLI tokens',
+    icon: KeyRound,
+    group: 'account',
+    showIn: ['commandPalette', 'userMenu'],
+    kind: 'settings',
+    settingsTab: 'tokens',
+    keywords: 'cli tokens personal access pat command line authentication',
+  },
 
   // ──────────────────────────────────────────────────────────────────────────
   // THEME
@@ -871,6 +849,7 @@ export function getAccountTabs(billingEnabled: boolean): SettingsTab[] {
   const items: SettingsTab[] = [
     { id: 'billing', label: 'Billing', icon: CreditCard },
     { id: 'transactions', label: 'Transactions', icon: Receipt },
+    { id: 'tokens', label: 'CLI tokens', icon: KeyRound },
   ];
   // Referrals tab disabled for now
   // if (billingEnabled) {

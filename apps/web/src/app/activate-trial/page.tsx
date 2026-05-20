@@ -13,6 +13,7 @@ import { KortixLogo } from '@/components/sidebar/kortix-logo';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { clearUserLocalStorage } from '@/lib/utils/clear-local-storage';
+import { clearSessionIDBCache } from '@/lib/idb-sync-cache';
 import { useMaintenanceNoticeQuery } from '@/hooks/edge-flags';
 import { useAuth } from '@/components/AuthProvider';
 import { useAdminRole } from '@/hooks/admin';
@@ -45,9 +46,9 @@ export default function ActivateTrialPage() {
       const hasActiveSubscription = tierKey && tierKey !== 'none';
 
       if (hasActiveTrial || hasActiveSubscription) {
-        router.push('/dashboard');
+        router.push('/projects');
       } else if (hasUsedTrial) {
-        router.push('/subscription');
+        router.push('/accounts');
       }
     }
   }, [accountState, trialStatus, isLoadingSubscription, isLoadingTrial, router]);
@@ -55,7 +56,7 @@ export default function ActivateTrialPage() {
   const handleStartTrial = async () => {
     try {
       const result = await startTrialMutation.mutateAsync({
-        success_url: `${window.location.origin}/dashboard?trial=started`,
+        success_url: `${window.location.origin}/projects?trial=started`,
         cancel_url: `${window.location.origin}/activate-trial`,
       });
 
@@ -72,6 +73,7 @@ export default function ActivateTrialPage() {
     const supabase = createClient();
     await supabase.auth.signOut();
     clearUserLocalStorage();
+    await clearSessionIDBCache();
     router.push('/auth');
   };
 

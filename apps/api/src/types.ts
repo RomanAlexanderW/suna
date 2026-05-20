@@ -81,6 +81,10 @@ export interface AuthVariables {
   userId: string;
   userEmail: string;
   accountId?: string;
+  authType?: 'supabase' | 'pat' | 'apiKey';
+  apiKeyType?: 'user' | 'sandbox';
+  keyId?: string;
+  sandboxId?: string;
 }
 
 // Hono environment type (cron/billing)
@@ -197,6 +201,8 @@ export interface AccountStateResponse {
     monthly_credits: number;
     can_purchase_credits: boolean;
   };
+  /** @deprecated Model gates moved into provider configuration and sandbox model discovery. */
+  models: ModelInfo[];
   auto_topup: {
     enabled: boolean;
     threshold: number;
