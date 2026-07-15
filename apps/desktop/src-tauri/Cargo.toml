@@ -27,7 +27,7 @@ url = "2"
 window-vibrancy = "0.6"
 
 [dependencies.time]
-version = "=0.3.41"
+version = "=0.3.47"
 [dependencies.serde_with]
 version = "=3.14.1"
 [dependencies.plist]
